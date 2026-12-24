@@ -1,0 +1,26 @@
+# 项目本地工具链、模拟器数据和签名
+.tooling/
+local.properties
+keystore.properties
+*.keystore
+*.jks
+
+# Gradle / Kotlin / Android 构建产物
+.gradle/
+.kotlin/
+**/build/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.aab
+*.ap_
+*.hprof
+
+# IDE 与系统临时文件
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.tmp
+*.log

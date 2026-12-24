@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 白色纸张铺满整个自适应图标画布（无灰边框） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- 备忘录黄色顶栏铺满左右边缘 -->
+    <path
+        android:fillColor="#FFCF36"
+        android:pathData="M0,0h108v38h-108z" />
+    <path
+        android:fillColor="#FFDA52"
+        android:pathData="M0,0h108v26h-108z" />
+</vector>
