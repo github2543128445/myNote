@@ -35,6 +35,14 @@ data class DocSelection(
 }
 
 /**
+ * 删除非文字块后的建议光标落点（[atEnd] 为 true 时落在块末尾，否则落在块开头）。
+ */
+data class BlockDeleteFocusTarget(
+    val blockId: String,
+    val atEnd: Boolean,
+)
+
+/**
  * 悬浮格式栏状态快照。
  * 与 design.md 第 4.2 节严格一致：
  * - 独立标题栏聚焦时：标题与五项正文格式全部禁用。
@@ -376,6 +384,38 @@ object DocumentEditorEngine {
                 },
             )
         }
+    }
+
+    /**
+     * 查找紧邻在指定文字块之前的非文字块（图片/视频/音频/表格），用于退格两段式选中与删除。
+     */
+    fun findPrecedingRemovableBlockId(document: NoteDocument, textBlockId: String): String? {
+        val idx = document.blocks.indexOfFirst { it.id == textBlockId }
+        if (idx <= 0) return null
+        val prev = document.blocks[idx - 1]
+        return if (prev is MediaBlock || prev is TableBlock) prev.id else null
+    }
+
+    /**
+     * 计算删除非文字块后光标应当落回的目标文字块与位置。
+     * 优先落回前一个文字块末尾；若删除的是文档开头块，则落回后一个文字块开头。
+     */
+    fun findBlockDeleteFocusTarget(document: NoteDocument, blockId: String): BlockDeleteFocusTarget? {
+        val idx = document.blocks.indexOfFirst { it.id == blockId }
+        if (idx < 0) return null
+        for (i in idx - 1 downTo 0) {
+            val prev = document.blocks[i]
+            if (prev is TextBlock) {
+                return BlockDeleteFocusTarget(blockId = prev.id, atEnd = true)
+            }
+        }
+        for (i in idx + 1 until document.blocks.size) {
+            val next = document.blocks[i]
+            if (next is TextBlock) {
+                return BlockDeleteFocusTarget(blockId = next.id, atEnd = false)
+            }
+        }
+        return null
     }
 
     fun deleteBlock(document: NoteDocument, blockId: String): NoteDocument {

@@ -200,6 +200,17 @@ class RichNoteEditText @JvmOverloads constructor(
     var onBlocksChanged: ((List<TextBlock>, String?) -> Unit)? = null
     var onSelectionFormatChanged: ((FormatToolbarState, InlineStyle) -> Unit)? = null
     var onFocusedCallback: (() -> Unit)? = null
+    var onBackspaceAtStart: (() -> Boolean)? = null
+    var onClearBlockSelection: (() -> Unit)? = null
+    var hasSelectedBlock: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!formatLockActive) {
+                isCursorVisible = !value
+            }
+            invalidate()
+        }
 
     private val density = context.resources.displayMetrics.density
     private val bulletMarginPx = (24 * density).roundToInt()
@@ -240,6 +251,9 @@ class RichNoteEditText @JvmOverloads constructor(
                 if (!insideFormatCommand && formatLockActive) {
                     endFormatSession()
                 }
+                if (!insideFormatCommand && hasSelectedBlock && afterCount > 0) {
+                    onClearBlockSelection?.invoke()
+                }
                 val composingStart = BaseInputConnection.getComposingSpanStart(s)
                 val composingEnd = BaseInputConnection.getComposingSpanEnd(s)
                 val isComposing = composingStart != -1 && composingEnd != -1
@@ -265,17 +279,42 @@ class RichNoteEditText @JvmOverloads constructor(
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val base = super.onCreateInputConnection(outAttrs) ?: return null
         return object : InputConnectionWrapper(base, true) {
+            private var consumeNextDelUp = false
+
             override fun sendKeyEvent(event: KeyEvent): Boolean {
-                if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_DEL) {
-                    if (tryExitListOnBackspace()) return true
+                if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (handleBackspaceAction()) {
+                            consumeNextDelUp = true
+                            return true
+                        }
+                        consumeNextDelUp = false
+                    } else if (event.action == KeyEvent.ACTION_UP && consumeNextDelUp) {
+                        consumeNextDelUp = false
+                        return true
+                    }
                 }
                 return super.sendKeyEvent(event)
+            }
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (beforeLength > 0 && afterLength == 0 && handleBackspaceAction()) {
+                    return true
+                }
+                return super.deleteSurroundingText(beforeLength, afterLength)
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                if (beforeLength > 0 && afterLength == 0 && handleBackspaceAction()) {
+                    return true
+                }
+                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
             }
         }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_DEL && tryExitListOnBackspace()) {
+        if (keyCode == KeyEvent.KEYCODE_DEL && handleBackspaceAction()) {
             return true
         }
         return super.onKeyDown(keyCode, event)
@@ -287,6 +326,9 @@ class RichNoteEditText @JvmOverloads constructor(
         val len = text?.length ?: 0
         val s = selStart.coerceIn(0, len)
         val e = selEnd.coerceIn(0, len)
+        if (hasSelectedBlock && (s != e || s != 0)) {
+            onClearBlockSelection?.invoke()
+        }
         if (s != e) {
             retainedSelection = s to e
             if (formatLockActive) {
@@ -307,9 +349,14 @@ class RichNoteEditText @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN && formatLockActive) {
-            // 用户主动点击编辑区（空白处/其他位置/重新选字），退出持续格式编辑会话。
-            endFormatSession()
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            if (formatLockActive) {
+                // 用户主动点击编辑区（空白处/其他位置/重新选字），退出持续格式编辑会话。
+                endFormatSession()
+            }
+            if (hasSelectedBlock) {
+                onClearBlockSelection?.invoke()
+            }
         }
         if (event.action == MotionEvent.ACTION_UP) {
             val toggled = tryToggleTaskAtTouch(event.x, event.y)
@@ -397,6 +444,24 @@ class RichNoteEditText @JvmOverloads constructor(
         }
         isCursorVisible = true
         clearFocus()
+    }
+
+    /**
+     * 将焦点与光标精确移动到指定段落块的开头或末尾。
+     */
+    fun focusBlock(blockId: String, atEnd: Boolean): Boolean {
+        val ed = text ?: return false
+        val idx = paragraphIds.indexOf(blockId)
+        if (idx < 0) return false
+        val ranges = splitLineRanges(ed.toString())
+        val range = ranges.getOrNull(idx) ?: return false
+        val targetOffset = (if (atEnd) range.last else range.first).coerceIn(0, ed.length)
+        requestFocus()
+        isCursorVisible = !hasSelectedBlock && !formatLockActive
+        Selection.setSelection(ed, targetOffset, targetOffset)
+        syncPendingStyleFromCaret(targetOffset, targetOffset)
+        emitToolbarState()
+        return true
     }
 
     /**
@@ -726,6 +791,26 @@ class RichNoteEditText @JvmOverloads constructor(
             }
         }
         ensureMetadataCount(after)
+    }
+
+    private fun handleBackspaceAction(): Boolean {
+        val ed = text ?: return false
+        val composingStart = BaseInputConnection.getComposingSpanStart(ed)
+        val composingEnd = BaseInputConnection.getComposingSpanEnd(ed)
+        if (composingStart != -1 && composingEnd != -1) {
+            return false
+        }
+        // 已选中前置非文字块时，优先直接触发删除，避免软键盘状态差异导致二次退格失效。
+        if (hasSelectedBlock) {
+            return onBackspaceAtStart?.invoke() == true
+        }
+        if (tryExitListOnBackspace()) {
+            return true
+        }
+        if (selectionStart == 0 && selectionEnd == 0) {
+            return onBackspaceAtStart?.invoke() == true
+        }
+        return false
     }
 
     private fun tryExitListOnBackspace(): Boolean {

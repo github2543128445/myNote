@@ -216,6 +216,47 @@ class PrivateMediaStore(
             decodePhotoBitmap(attachment, maxEdgePx)
         }
 
+    /**
+     * 按笔记正文容器的目标宽度解码高清图片，避免竖长截图因仅按长边限幅被过度下采样而模糊。
+     */
+    suspend fun loadInlinePhotoBitmap(
+        attachment: AttachmentEntity,
+        targetWidthPx: Int,
+        maxEdgePx: Int = MAX_INLINE_BITMAP_EDGE_PX,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (attachment.kind != MediaKind.PHOTO) return@withContext null
+        val file = encryptedFileFor(attachment)
+        if (!file.exists()) return@withContext null
+        runCatching {
+            val bytes = cipher.decryptFileBytes(file, attachmentAad(attachment.id))
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
+            val orientation = runCatching {
+                ExifInterface(ByteArrayInputStream(bytes))
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            val swapped = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE
+            val effectiveWidth = if (swapped) bounds.outHeight else bounds.outWidth
+            val effectiveHeight = if (swapped) bounds.outWidth else bounds.outHeight
+
+            val sample = calculateDisplaySampleSize(
+                width = effectiveWidth,
+                height = effectiveHeight,
+                targetWidthPx = targetWidthPx.coerceAtLeast(1),
+                maxEdgePx = maxEdgePx,
+                maxPixels = MAX_INLINE_BITMAP_PIXELS,
+            )
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@withContext null
+            rotateBitmapIfNeeded(raw, orientation)
+        }.getOrNull()
+    }
+
     fun cleanupOldExports(maxAgeMs: Long = 24L * 60L * 60L * 1000L) {
         val now = System.currentTimeMillis()
         exportsDir.listFiles()?.forEach { file ->
@@ -355,6 +396,29 @@ class PrivateMediaStore(
         return sample.coerceAtLeast(1)
     }
 
+    /**
+     * 计算兼顾显示宽度与内存/纹理安全上限的 2 的幂次采样率。
+     */
+    private fun calculateDisplaySampleSize(
+        width: Int,
+        height: Int,
+        targetWidthPx: Int,
+        maxEdgePx: Int,
+        maxPixels: Long,
+    ): Int {
+        var sample = 1
+        while (width / (sample * 2) >= targetWidthPx) {
+            sample *= 2
+        }
+        while (
+            maxOf(width, height) / sample > maxEdgePx ||
+            (width.toLong() / sample) * (height.toLong() / sample) > maxPixels
+        ) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxEdge: Int): Bitmap {
         val largest = maxOf(bitmap.width, bitmap.height)
         if (largest <= maxEdge || largest <= 0) return bitmap
@@ -397,6 +461,9 @@ class PrivateMediaStore(
     )
 
     companion object {
+        private const val MAX_INLINE_BITMAP_EDGE_PX = 4096
+        private const val MAX_INLINE_BITMAP_PIXELS = 16_000_000L
+
         fun attachmentAad(attachmentId: String): ByteArray =
             "MYNOTE_ATT_V1:$attachmentId".toByteArray(Charsets.UTF_8)
 

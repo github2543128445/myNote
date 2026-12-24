@@ -167,6 +167,45 @@ class DocumentEditorEngineTest {
         assertTrue(doc.blocks.none { it is TableBlock })
     }
 
+    @Test
+    fun findPrecedingRemovableBlockIdAndDeleteFocusTarget() {
+        val t1 = TextBlock.plain("前文", id = "t1")
+        val img = MediaBlock(id = "m1", kind = MediaKind.PHOTO, attachmentId = "att-1")
+        val t2 = TextBlock.empty(id = "t2")
+        val table = TableBlock.create(rows = 2, cols = 2, id = "tb1")
+        val t3 = TextBlock.plain("后文", id = "t3")
+
+        val doc = NoteDocument(blocks = listOf(t1, img, t2, table, t3))
+        assertEquals(null, DocumentEditorEngine.findPrecedingRemovableBlockId(doc, "t1"))
+        assertEquals("m1", DocumentEditorEngine.findPrecedingRemovableBlockId(doc, "t2"))
+        assertEquals("tb1", DocumentEditorEngine.findPrecedingRemovableBlockId(doc, "t3"))
+
+        // 删除中间图片：光标落回前一个文字块末尾
+        val afterImgFocus = DocumentEditorEngine.findBlockDeleteFocusTarget(doc, "m1")
+        assertEquals(BlockDeleteFocusTarget(blockId = "t1", atEnd = true), afterImgFocus)
+
+        // 删除表格：光标落回 t2 末尾
+        val afterTableFocus = DocumentEditorEngine.findBlockDeleteFocusTarget(doc, "tb1")
+        assertEquals(BlockDeleteFocusTarget(blockId = "t2", atEnd = true), afterTableFocus)
+
+        // 删除文档开头的媒体块：无前置文字块时落回后一个文字块开头
+        val leadingMediaDoc = NoteDocument(blocks = listOf(img, t3))
+        assertEquals("m1", DocumentEditorEngine.findPrecedingRemovableBlockId(leadingMediaDoc, "t3"))
+        assertEquals(
+            BlockDeleteFocusTarget(blockId = "t3", atEnd = false),
+            DocumentEditorEngine.findBlockDeleteFocusTarget(leadingMediaDoc, "m1"),
+        )
+
+        // 连续媒体块：紧邻前一个仍是媒体块，删除后光标落回更前面的文字块末尾
+        val vid = MediaBlock(id = "v1", kind = MediaKind.VIDEO, attachmentId = "att-2")
+        val chainedDoc = NoteDocument(blocks = listOf(t1, img, vid, t3))
+        assertEquals("v1", DocumentEditorEngine.findPrecedingRemovableBlockId(chainedDoc, "t3"))
+        assertEquals(
+            BlockDeleteFocusTarget(blockId = "t1", atEnd = true),
+            DocumentEditorEngine.findBlockDeleteFocusTarget(chainedDoc, "v1"),
+        )
+    }
+
     @Test(expected = UnsupportedDocumentVersionException::class)
     fun unknownDocumentVersionThrowsExplicitly() {
         NoteDocument(version = 99)

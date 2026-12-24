@@ -55,6 +55,7 @@ import app.mynote.transfer.ExportFormat
 import app.mynote.transfer.ExportResult
 import app.mynote.transfer.ImportPlan
 import app.mynote.ui.components.MyNoteToast
+import app.mynote.ui.editor.EditorFocusRequest
 import app.mynote.ui.editor.EditorScreen
 import app.mynote.ui.home.HomeScreen
 import app.mynote.ui.lock.LockScreenOverlay
@@ -425,6 +426,8 @@ private fun MyNoteRootApp(
     var saveErrorMessage by remember { mutableStateOf<String?>(null) }
     var undoStack by remember { mutableStateOf(UndoRedoStack(EditorDraftSnapshot("", NoteDocument.empty()))) }
     var undoTick by remember { mutableLongStateOf(0L) }
+    var focusRequestNonce by remember { mutableLongStateOf(0L) }
+    var pendingFocusRequest by remember { mutableStateOf<EditorFocusRequest?>(null) }
 
     // 弹层与采集/预览状态
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -582,8 +585,12 @@ private fun MyNoteRootApp(
             width = att.width,
             height = att.height,
         )
-        val (updatedDoc, _) = DocumentEditorEngine.insertBlockAfter(draftDocument, afterIdx, mediaBlock)
+        val (updatedDoc, nextTextIdx) = DocumentEditorEngine.insertBlockAfter(draftDocument, afterIdx, mediaBlock)
         pushDraftSnapshot(draftTitle, updatedDoc)
+        updatedDoc.blocks.getOrNull(nextTextIdx)?.id?.let { nextId ->
+            focusRequestNonce++
+            pendingFocusRequest = EditorFocusRequest(blockId = nextId, atEnd = false, nonce = focusRequestNonce)
+        }
         showToast("已插入${when (att.kind) { MediaKind.PHOTO -> "图片"; MediaKind.VIDEO -> "视频"; MediaKind.AUDIO -> "音频" }}")
     }
 
@@ -666,6 +673,7 @@ private fun MyNoteRootApp(
             saveErrorMessage = null
             undoStack = UndoRedoStack(EditorDraftSnapshot(entity.title, entity.document))
             undoTick++
+            pendingFocusRequest = null
         }
     }
 
@@ -689,6 +697,7 @@ private fun MyNoteRootApp(
         saveErrorMessage = null
         undoStack = UndoRedoStack(EditorDraftSnapshot("", emptyDoc))
         undoTick++
+        pendingFocusRequest = null
     }
 
     fun leaveEditor() {
@@ -891,14 +900,39 @@ private fun MyNoteRootApp(
                     pushDraftSnapshot(draftTitle, DocumentEditorEngine.deleteTableColumn(draftDocument, tableId, col))
                 },
                 onDeleteTable = { tableId ->
-                    pushDraftSnapshot(draftTitle, DocumentEditorEngine.deleteBlock(draftDocument, tableId))
+                    val target = DocumentEditorEngine.findBlockDeleteFocusTarget(draftDocument, tableId)
+                    val updated = DocumentEditorEngine.deleteBlock(draftDocument, tableId)
+                    pushDraftSnapshot(draftTitle, updated)
+                    target?.let {
+                        focusRequestNonce++
+                        pendingFocusRequest = EditorFocusRequest(blockId = it.blockId, atEnd = it.atEnd, nonce = focusRequestNonce)
+                    }
+                },
+                onDeleteBlock = { blockId ->
+                    val target = DocumentEditorEngine.findBlockDeleteFocusTarget(draftDocument, blockId)
+                    val updated = DocumentEditorEngine.deleteBlock(draftDocument, blockId)
+                    pushDraftSnapshot(draftTitle, updated)
+                    target?.let {
+                        focusRequestNonce++
+                        pendingFocusRequest = EditorFocusRequest(blockId = it.blockId, atEnd = it.atEnd, nonce = focusRequestNonce)
+                    }
+                },
+                focusRequest = pendingFocusRequest,
+                onFocusRequestConsumed = { nonce ->
+                    if (pendingFocusRequest?.nonce == nonce) {
+                        pendingFocusRequest = null
+                    }
                 },
                 onInsertTable = { afterId, rows, cols ->
                     val afterIdx = draftDocument.blocks.indexOfFirst { it.id == afterId }
                         .takeIf { it >= 0 } ?: draftDocument.blocks.lastIndex
                     val table = TableBlock.create(rows, cols)
-                    val (updated, _) = DocumentEditorEngine.insertBlockAfter(draftDocument, afterIdx, table)
+                    val (updated, nextTextIdx) = DocumentEditorEngine.insertBlockAfter(draftDocument, afterIdx, table)
                     pushDraftSnapshot(draftTitle, updated)
+                    updated.blocks.getOrNull(nextTextIdx)?.id?.let { nextId ->
+                        focusRequestNonce++
+                        pendingFocusRequest = EditorFocusRequest(blockId = nextId, atEnd = false, nonce = focusRequestNonce)
+                    }
                 },
                 onRequestPickMedia = { kind, afterId ->
                     pendingInsertAfterBlockId = afterId

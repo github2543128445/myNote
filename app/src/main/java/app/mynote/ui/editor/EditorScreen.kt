@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +44,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.mynote.data.AttachmentEntity
 import app.mynote.document.DEFAULT_FONT_SIZE_SP
+import app.mynote.document.DocumentEditorEngine
 import app.mynote.document.FormatToolbarState
 import app.mynote.document.HEADING_1_SIZE_SP
 import app.mynote.document.HEADING_2_SIZE_SP
@@ -108,6 +113,15 @@ private enum class ToolbarFlyout {
 }
 
 /**
+ * 编辑器内的一次性光标聚焦请求（如插入或删除媒体/表格后定位到邻近段落）。
+ */
+data class EditorFocusRequest(
+    val blockId: String,
+    val atEnd: Boolean,
+    val nonce: Long,
+)
+
+/**
  * 原生笔记编辑页（独立标题 + 连续 EditText 正文 + 内嵌媒体/表格 + 贴合输入法的悬浮格式栏）。
  */
 @Composable
@@ -140,6 +154,9 @@ fun EditorScreen(
     onDeleteTableRow: (tableId: String, row: Int) -> Unit,
     onDeleteTableColumn: (tableId: String, col: Int) -> Unit,
     onDeleteTable: (tableId: String) -> Unit,
+    onDeleteBlock: (blockId: String) -> Unit,
+    focusRequest: EditorFocusRequest?,
+    onFocusRequestConsumed: (Long) -> Unit,
     onInsertTable: (afterSectionBlockId: String?, rows: Int, cols: Int) -> Unit,
     onRequestPickMedia: (MediaKind, afterSectionBlockId: String?) -> Unit,
     onRequestCaptureMedia: (MediaKind, afterSectionBlockId: String?) -> Unit,
@@ -162,15 +179,23 @@ fun EditorScreen(
 
     var titleFocused by remember { mutableStateOf(false) }
     var activeEditorRef by remember { mutableStateOf<RichNoteEditText?>(null) }
+    val editorRefs = remember(noteId) { mutableStateMapOf<String, RichNoteEditText>() }
     var activeSectionBlockId by remember { mutableStateOf<String?>(null) }
     var activeTableCell by remember { mutableStateOf<Triple<String, Int, Int>?>(null) } // (tableId, row, col)
+    var selectedBlockId by remember(noteId) { mutableStateOf<String?>(null) }
     var toolbarState by remember { mutableStateOf(FormatToolbarState()) }
     var initialBodyFocusDone by remember(noteId) { mutableStateOf(false) }
+
+    // 返回键优先取消已选中的图片/视频/音频/表格
+    BackHandler(enabled = selectedBlockId != null) {
+        selectedBlockId = null
+    }
 
     // 退出编辑页时彻底清除原生选区手柄与临时高亮，杜绝手柄残留在首页左上角
     DisposableEffect(noteId) {
         onDispose {
             activeEditorRef?.releaseSelectionOnExit()
+            editorRefs.clear()
         }
     }
 
@@ -209,6 +234,32 @@ fun EditorScreen(
     }
 
     val sections = remember(document) { groupDocumentSections(document.blocks) }
+
+    // 若已选中的非文字块因撤销/外部变更不再存在，自动清空选中状态
+    LaunchedEffect(document, selectedBlockId) {
+        val selId = selectedBlockId ?: return@LaunchedEffect
+        if (document.blocks.none { it.id == selId }) {
+            selectedBlockId = null
+        }
+    }
+
+    // 插入/删除非文字块后，等待最新段落挂载并把光标精准落到目标块开头或末尾
+    LaunchedEffect(focusRequest?.nonce, sections) {
+        val req = focusRequest ?: return@LaunchedEffect
+        val targetGroup = sections.filterIsInstance<EditorSection.TextGroup>()
+            .firstOrNull { grp -> grp.blocks.any { it.id == req.blockId } }
+            ?: return@LaunchedEffect
+        val targetView = editorRefs[targetGroup.key] ?: return@LaunchedEffect
+        targetView.post {
+            if (targetView.focusBlock(req.blockId, req.atEnd)) {
+                titleFocused = false
+                activeTableCell = null
+                activeEditorRef = targetView
+                activeSectionBlockId = req.blockId
+                onFocusRequestConsumed(req.nonce)
+            }
+        }
+    }
     val wordCount = remember(document) { document.wordCount() }
     val metaText = "${formatNoteTimestamp(updatedAt)}　·　$wordCount 字"
     val editPalette = remember(colors) {
@@ -256,6 +307,7 @@ fun EditorScreen(
                     contentDescription = "撤销",
                     enabled = canUndo,
                     onClick = {
+                        selectedBlockId = null
                         activeEditorRef?.endFormatSession()
                         onUndo()
                     },
@@ -266,6 +318,7 @@ fun EditorScreen(
                     contentDescription = "重做",
                     enabled = canRedo,
                     onClick = {
+                        selectedBlockId = null
                         activeEditorRef?.endFormatSession()
                         onRedo()
                     },
@@ -337,6 +390,7 @@ fun EditorScreen(
                         indication = null,
                     ) {
                         flyout = ToolbarFlyout.NONE
+                        selectedBlockId = null
                         if (!titleFocused && activeTableCell == null) {
                             activeEditorRef?.clearSelectionAndMoveToEnd()
                         }
@@ -379,6 +433,7 @@ fun EditorScreen(
                                 titleFocused = fs.isFocused
                                 if (fs.isFocused) {
                                     flyout = ToolbarFlyout.NONE
+                                    selectedBlockId = null
                                     activeTableCell = null
                                     activeEditorRef?.endFormatSession()
                                 }
@@ -394,92 +449,142 @@ fun EditorScreen(
                 )
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // 连续正文段 + 内嵌媒体 + 内嵌表格
+                // 连续正文段 + 内嵌媒体 + 内嵌表格（显式 key 避免删插非文字块时复用错位）
                 sections.forEachIndexed { secIdx, section ->
                     when (section) {
                         is EditorSection.TextGroup -> {
-                            val showHint = secIdx == 0 && sections.size == 1 &&
-                                section.blocks.size == 1 && section.blocks.first().plainText.isEmpty()
-                            AndroidView(
-                                factory = { ctx ->
-                                    RichNoteEditText(ctx).apply {
-                                        applyPalette(editPalette)
-                                        hint = if (showHint) "开始记录…" else ""
-                                        minHeight = (if (secIdx == sections.lastIndex) 260 else 28) * ctx.resources.displayMetrics.density.toInt()
-                                        onFocusedCallback = {
-                                            titleFocused = false
-                                            activeTableCell = null
-                                            activeEditorRef = this
-                                            activeSectionBlockId = section.blocks.lastOrNull()?.id
+                            key(section.key) {
+                                val showHint = secIdx == 0 && sections.size == 1 &&
+                                    section.blocks.size == 1 && section.blocks.first().plainText.isEmpty()
+                                val precedingRemovableBlockId = DocumentEditorEngine.findPrecedingRemovableBlockId(
+                                    document = document,
+                                    textBlockId = section.blocks.first().id,
+                                )
+                                val isPrecedingSelected = precedingRemovableBlockId != null &&
+                                    selectedBlockId == precedingRemovableBlockId
+
+                                DisposableEffect(section.key) {
+                                    onDispose {
+                                        val removed = editorRefs.remove(section.key)
+                                        if (activeEditorRef === removed) {
+                                            activeEditorRef = null
                                         }
-                                        onSelectionFormatChanged = { state, _ ->
-                                            if (activeEditorRef === this && !titleFocused) {
-                                                toolbarState = state
-                                            }
-                                        }
-                                        onBlocksChanged = { newBlocks, coalesceKey ->
-                                            onReplaceTextSection(section.key, newBlocks, coalesceKey)
-                                            activeSectionBlockId = newBlocks.lastOrNull()?.id
-                                        }
-                                        bindBlocks(section.blocks, force = true)
-                                        if (secIdx == 0) {
-                                            activeEditorRef = this
-                                            activeSectionBlockId = section.blocks.lastOrNull()?.id
-                                            if (isNewBlankNote && !initialBodyFocusDone) {
-                                                initialBodyFocusDone = true
-                                                post {
-                                                    requestFocus()
-                                                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                                                    imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-                                                    keyboardController?.show()
+                                    }
+                                }
+
+                                AndroidView(
+                                    factory = { ctx ->
+                                        RichNoteEditText(ctx).apply {
+                                            editorRefs[section.key] = this
+                                            applyPalette(editPalette)
+                                            hint = if (showHint) "开始记录…" else ""
+                                            minHeight = (if (secIdx == sections.lastIndex) 260 else 28) * ctx.resources.displayMetrics.density.toInt()
+                                            bindBlocks(section.blocks, force = true)
+                                            if (secIdx == 0) {
+                                                activeEditorRef = this
+                                                activeSectionBlockId = section.blocks.lastOrNull()?.id
+                                                if (isNewBlankNote && !initialBodyFocusDone) {
+                                                    initialBodyFocusDone = true
+                                                    post {
+                                                        requestFocus()
+                                                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                                        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                                                        keyboardController?.show()
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                },
-                                update = { view ->
-                                    view.applyPalette(editPalette)
-                                    view.hint = if (showHint) "开始记录…" else ""
-                                    val desiredMinPx = (if (secIdx == sections.lastIndex) 260 else 28) *
-                                        view.resources.displayMetrics.density.toInt()
-                                    if (view.minimumHeight != desiredMinPx) {
-                                        view.minimumHeight = desiredMinPx
-                                    }
-                                    view.bindBlocks(section.blocks, force = false)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                    },
+                                    update = { view ->
+                                        editorRefs[section.key] = view
+                                        view.applyPalette(editPalette)
+                                        view.hint = if (showHint) "开始记录…" else ""
+                                        val desiredMinPx = (if (secIdx == sections.lastIndex) 260 else 28) *
+                                            view.resources.displayMetrics.density.toInt()
+                                        if (view.minimumHeight != desiredMinPx) {
+                                            view.minimumHeight = desiredMinPx
+                                        }
+                                        view.onFocusedCallback = {
+                                            titleFocused = false
+                                            activeTableCell = null
+                                            activeEditorRef = view
+                                            activeSectionBlockId = section.blocks.lastOrNull()?.id
+                                        }
+                                        view.onSelectionFormatChanged = { state, _ ->
+                                            if (activeEditorRef === view && !titleFocused) {
+                                                toolbarState = state
+                                            }
+                                        }
+                                        view.onBlocksChanged = { newBlocks, coalesceKey ->
+                                            onReplaceTextSection(section.key, newBlocks, coalesceKey)
+                                            activeSectionBlockId = newBlocks.lastOrNull()?.id
+                                        }
+                                        view.onClearBlockSelection = {
+                                            if (selectedBlockId != null) {
+                                                selectedBlockId = null
+                                            }
+                                        }
+                                        view.onBackspaceAtStart = {
+                                            val targetId = precedingRemovableBlockId
+                                            if (targetId == null) {
+                                                false
+                                            } else if (selectedBlockId == targetId) {
+                                                selectedBlockId = null
+                                                onDeleteBlock(targetId)
+                                                true
+                                            } else {
+                                                view.endFormatSession()
+                                                selectedBlockId = targetId
+                                                activeEditorRef = view
+                                                activeSectionBlockId = section.blocks.first().id
+                                                true
+                                            }
+                                        }
+                                        view.bindBlocks(section.blocks, force = false)
+                                        view.hasSelectedBlock = isPrecedingSelected
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                         is EditorSection.MediaItem -> {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            InlineMediaCard(
-                                block = section.block,
-                                attachment = attachmentsMap[section.block.attachmentId],
-                                mediaStore = mediaStore,
-                                onClick = {
-                                    attachmentsMap[section.block.attachmentId]?.let(onPreviewMedia)
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            key(section.block.id) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                InlineMediaCard(
+                                    block = section.block,
+                                    attachment = attachmentsMap[section.block.attachmentId],
+                                    mediaStore = mediaStore,
+                                    selected = selectedBlockId == section.block.id,
+                                    onClick = {
+                                        selectedBlockId = null
+                                        attachmentsMap[section.block.attachmentId]?.let(onPreviewMedia)
+                                    },
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
                         }
                         is EditorSection.TableItem -> {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            InlineEditableTable(
-                                table = section.block,
-                                activeCell = activeTableCell,
-                                onCellFocused = { row, col ->
-                                    titleFocused = false
-                                    activeEditorRef?.endFormatSession()
-                                    activeEditorRef = null
-                                    activeTableCell = Triple(section.block.id, row, col)
-                                    activeSectionBlockId = section.block.id
-                                    flyout = ToolbarFlyout.NONE
-                                },
-                                onCellTextChange = { row, col, text ->
-                                    onUpdateTableCell(section.block.id, row, col, text)
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            key(section.block.id) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                InlineEditableTable(
+                                    table = section.block,
+                                    activeCell = activeTableCell,
+                                    selected = selectedBlockId == section.block.id,
+                                    onCellFocused = { row, col ->
+                                        titleFocused = false
+                                        selectedBlockId = null
+                                        activeEditorRef?.endFormatSession()
+                                        activeEditorRef = null
+                                        activeTableCell = Triple(section.block.id, row, col)
+                                        activeSectionBlockId = section.block.id
+                                        flyout = ToolbarFlyout.NONE
+                                    },
+                                    onCellTextChange = { row, col, text ->
+                                        onUpdateTableCell(section.block.id, row, col, text)
+                                    },
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
                         }
                     }
                 }
@@ -1138,25 +1243,33 @@ private fun InlineMediaCard(
     block: MediaBlock,
     attachment: AttachmentEntity?,
     mediaStore: PrivateMediaStore?,
+    selected: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = MyNoteThemeTokens.colors
-    var bitmap by remember(attachment?.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(attachment?.id) {
-        if (attachment != null && mediaStore != null && block.kind != MediaKind.AUDIO) {
-            bitmap = mediaStore.loadThumbnailBitmap(attachment, maxEdgePx = 1024)
-        }
-    }
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(15.dp)
 
     when (block.kind) {
         MediaKind.PHOTO -> {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(shape)
                     .background(colors.field)
+                    .then(
+                        if (selected) Modifier.border(3.dp, colors.yellow, shape) else Modifier,
+                    )
                     .clickable(onClick = onClick),
             ) {
+                val targetWidthPx = with(density) { maxWidth.roundToPx() }
+                var bitmap by remember(attachment?.id) { mutableStateOf<Bitmap?>(null) }
+                LaunchedEffect(attachment?.id, targetWidthPx) {
+                    if (attachment != null && mediaStore != null && targetWidthPx > 0) {
+                        bitmap = mediaStore.loadInlinePhotoBitmap(attachment, targetWidthPx = targetWidthPx)
+                    }
+                }
+
                 val bmp = bitmap
                 if (bmp != null) {
                     val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 2.2f)
@@ -1174,15 +1287,31 @@ private fun InlineMediaCard(
                         Text(text = "图片", color = colors.gray, fontSize = 14.sp)
                     }
                 }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(colors.yellow.copy(alpha = 0.2f)),
+                    )
+                }
             }
         }
         MediaKind.VIDEO -> {
+            var bitmap by remember(attachment?.id) { mutableStateOf<Bitmap?>(null) }
+            LaunchedEffect(attachment?.id) {
+                if (attachment != null && mediaStore != null) {
+                    bitmap = mediaStore.loadThumbnailBitmap(attachment, maxEdgePx = 1024)
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(15.dp))
+                    .clip(shape)
                     .background(Color(0xFF1F2024))
+                    .then(
+                        if (selected) Modifier.border(3.dp, colors.yellow, shape) else Modifier,
+                    )
                     .clickable(onClick = onClick),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1192,6 +1321,13 @@ private fun InlineMediaCard(
                         contentDescription = block.fileName.ifBlank { "视频封面" },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(colors.yellow.copy(alpha = 0.2f)),
                     )
                 }
                 Box(
@@ -1223,8 +1359,11 @@ private fun InlineMediaCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(colors.field)
+                    .clip(shape)
+                    .background(if (selected) colors.tint else colors.field)
+                    .then(
+                        if (selected) Modifier.border(2.5.dp, colors.yellow, shape) else Modifier,
+                    )
                     .clickable(onClick = onClick)
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1261,14 +1400,17 @@ private fun InlineMediaCard(
 private fun InlineEditableTable(
     table: TableBlock,
     activeCell: Triple<String, Int, Int>?,
+    selected: Boolean,
     onCellFocused: (Int, Int) -> Unit,
     onCellTextChange: (Int, Int, String) -> Unit,
 ) {
     val colors = MyNoteThemeTokens.colors
+    val shape = RoundedCornerShape(4.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, colors.gray, RoundedCornerShape(4.dp)),
+            .background(if (selected) colors.yellow.copy(alpha = 0.14f) else Color.Transparent, shape)
+            .border(if (selected) 2.5.dp else 1.dp, if (selected) colors.yellow else colors.gray, shape),
     ) {
         table.rows.forEachIndexed { rIdx, row ->
             Row(modifier = Modifier.fillMaxWidth()) {
