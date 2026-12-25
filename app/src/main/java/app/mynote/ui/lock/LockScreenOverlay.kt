@@ -24,9 +24,11 @@ import app.mynote.ui.theme.MyNoteThemeTokens
 
 /**
  * 不含任何笔记内容的隐私锁屏遮罩（design.md 第 6 节）。
+ * [showManualPrompt] 为 false 时仅渲染纯色背景（用于自动唤起系统验证期间，避免闪现“已锁定”页面）。
  */
 @Composable
 fun LockScreenOverlay(
+    showManualPrompt: Boolean,
     statusMessage: String?,
     onUnlockClick: () -> Unit,
 ) {
@@ -39,6 +41,7 @@ fun LockScreenOverlay(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        if (!showManualPrompt) return@Column
         MyNoteLogo(size = 64.dp)
         Spacer(modifier = Modifier.height(20.dp))
         Text(

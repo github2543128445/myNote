@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import app.mynote.data.AttachmentEntity
 import app.mynote.data.BreadcrumbItem
 import app.mynote.data.FolderEntity
@@ -119,6 +120,10 @@ class MainActivity : FragmentActivity() {
 
     private lateinit var container: AppContainer
     private var suppressNextStopLock = false
+    private var pendingAutoUnlock = false
+    private var awaitFocusForAutoUnlock = false
+    private val showManualLockUi = mutableStateOf(false)
+    private val lockStatusMessageState = mutableStateOf<String?>(null)
 
     // 外部系统选择器挂起的结果回调（若应用已锁定，必须等解锁后再处理！）
     private var pendingMediaUriResult: Pair<Uri, MediaKind>? = null
@@ -204,6 +209,16 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         container = (application as MyNoteApplication).container
 
+        if (savedInstanceState != null) {
+            pendingAutoUnlock = savedInstanceState.getBoolean(KEY_PENDING_AUTO_UNLOCK, false)
+            showManualLockUi.value = savedInstanceState.getBoolean(KEY_SHOW_MANUAL_LOCK_UI, false)
+            lockStatusMessageState.value = savedInstanceState.getString(KEY_LOCK_STATUS_MESSAGE)
+        } else if (container.appLockManager.isEnabled) {
+            pendingAutoUnlock = true
+            showManualLockUi.value = false
+            lockStatusMessageState.value = null
+        }
+
         // API 33+ 禁止系统在最近任务截取内容预览，但允许解锁后用户主动截屏！
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
@@ -222,6 +237,9 @@ class MainActivity : FragmentActivity() {
                         activity = this,
                         container = container,
                         lockState = lockState,
+                        showManualLockUi = showManualLockUi.value,
+                        lockStatusMessage = lockStatusMessageState.value,
+                        onManualUnlockClick = { triggerUnlockPrompt() },
                         externalResultTick = externalResultTick.longValue,
                         consumePendingMedia = {
                             val item = pendingMediaUriResult
@@ -264,7 +282,7 @@ class MainActivity : FragmentActivity() {
                                     suppressNextStopLock = false
                                     onSuccess()
                                 },
-                                onFailure = { msg ->
+                                onFailure = { msg, _ ->
                                     suppressNextStopLock = false
                                     onFail(msg)
                                 },
@@ -276,12 +294,95 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_PENDING_AUTO_UNLOCK, pendingAutoUnlock)
+        outState.putBoolean(KEY_SHOW_MANUAL_LOCK_UI, showManualLockUi.value)
+        outState.putString(KEY_LOCK_STATUS_MESSAGE, lockStatusMessageState.value)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingAutoUnlock) {
+            window.decorView.post { tryAutoPromptUnlock() }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && awaitFocusForAutoUnlock && pendingAutoUnlock) {
+            tryAutoPromptUnlock()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         // 真正进入后台立即上锁（忽略屏幕旋转等配置重建及系统验证弹窗自身）
         if (!isChangingConfigurations && !suppressNextStopLock && container.appLockManager.isEnabled) {
             container.appLockManager.lockImmediately()
+            pendingAutoUnlock = true
+            awaitFocusForAutoUnlock = false
+            showManualLockUi.value = false
+            lockStatusMessageState.value = null
         }
+    }
+
+    private fun tryAutoPromptUnlock() {
+        if (!pendingAutoUnlock) return
+        if (!container.appLockManager.isEnabled) {
+            pendingAutoUnlock = false
+            awaitFocusForAutoUnlock = false
+            return
+        }
+        if (container.appLockManager.state.value != LockState.LOCKED) {
+            return
+        }
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            return
+        }
+        if (!window.decorView.hasWindowFocus()) {
+            awaitFocusForAutoUnlock = true
+            return
+        }
+        // 先消费自动唤起标记，防止全屏系统凭据页引发 onStop/onResume 导致死循环弹窗。
+        pendingAutoUnlock = false
+        awaitFocusForAutoUnlock = false
+        showManualLockUi.value = false
+        lockStatusMessageState.value = null
+        triggerUnlockPrompt()
+    }
+
+    private fun triggerUnlockPrompt() {
+        lockStatusMessageState.value = null
+        suppressNextStopLock = true
+        container.appLockManager.authenticate(
+            activity = this,
+            title = "解锁 myNote",
+            subtitle = "请验证指纹或系统锁屏凭据",
+            onSuccess = {
+                suppressNextStopLock = false
+                showManualLockUi.value = false
+                lockStatusMessageState.value = null
+            },
+            onFailure = { msg, isSystemCanceled ->
+                suppressNextStopLock = false
+                // 切到后台/息屏导致的系统取消：下次回到前台重新自动唤起，不展示手动解锁页。
+                if (isSystemCanceled && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    pendingAutoUnlock = true
+                    showManualLockUi.value = false
+                    lockStatusMessageState.value = null
+                } else {
+                    showManualLockUi.value = true
+                    lockStatusMessageState.value = msg ?: "已取消验证，应用保持锁定。"
+                }
+            },
+        )
+    }
+
+    companion object {
+        private const val KEY_PENDING_AUTO_UNLOCK = "pending_auto_unlock"
+        private const val KEY_SHOW_MANUAL_LOCK_UI = "show_manual_lock_ui"
+        private const val KEY_LOCK_STATUS_MESSAGE = "lock_status_message"
     }
 
     private fun launchMediaPicker(kind: MediaKind) {
@@ -332,6 +433,9 @@ private fun MyNoteRootApp(
     activity: MainActivity,
     container: AppContainer,
     lockState: LockState,
+    showManualLockUi: Boolean,
+    lockStatusMessage: String?,
+    onManualUnlockClick: () -> Unit,
     externalResultTick: Long,
     consumePendingMedia: () -> Pair<Uri, MediaKind>?,
     consumePendingImportUri: () -> Uri?,
@@ -352,7 +456,6 @@ private fun MyNoteRootApp(
     val changeVersion by repository.changeVersion.collectAsState()
 
     val isLocked = lockState == LockState.LOCKED || lockState == LockState.AUTHENTICATING
-    var lockStatusMessage by remember { mutableStateOf<String?>(null) }
 
     // Toast 提示
     var toastMsg by remember { mutableStateOf<String?>(null) }
@@ -1332,16 +1435,9 @@ private fun MyNoteRootApp(
         // 最外层隐私锁屏遮罩（高于所有内容与弹层，后台返回绝不闪现正文！）
         if (isLocked) {
             LockScreenOverlay(
+                showManualPrompt = showManualLockUi,
                 statusMessage = lockStatusMessage,
-                onUnlockClick = {
-                    lockStatusMessage = null
-                    authenticateLock(
-                        "解锁 myNote",
-                        "请验证指纹或系统锁屏凭据",
-                        { lockStatusMessage = null },
-                        { err -> lockStatusMessage = err ?: "已取消验证，应用保持锁定。" },
-                    )
-                },
+                onUnlockClick = onManualUnlockClick,
             )
         }
 

@@ -76,17 +76,18 @@ class AppLockManager(
 
     /**
      * 发起系统身份验证。回调仅对当前有效请求令牌生效。
+     * [onFailure] 第二参数表示是否为系统取消（如切到后台/息屏触发的 ERROR_CANCELED），便于区分用户主动取消。
      */
     fun authenticate(
         activity: FragmentActivity,
         title: String,
         subtitle: String,
         onSuccess: () -> Unit,
-        onFailure: (String?) -> Unit = {},
+        onFailure: (message: String?, isSystemCanceled: Boolean) -> Unit = { _, _ -> },
     ) {
         val authenticators = resolveAllowedAuthenticators()
         if (authenticators == 0) {
-            onFailure(unavailableReason())
+            onFailure(unavailableReason(), false)
             return
         }
         val requestToken = ++activeRequestToken
@@ -109,10 +110,11 @@ class AppLockManager(
                 if (_state.value == LockState.AUTHENTICATING) {
                     _state.value = LockState.LOCKED
                 }
-                val isCancel = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                    errorCode == BiometricPrompt.ERROR_CANCELED
-                onFailure(if (isCancel) null else errString.toString())
+                val isSystemCanceled = errorCode == BiometricPrompt.ERROR_CANCELED
+                val isCancel = isSystemCanceled ||
+                    errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                onFailure(if (isCancel) null else errString.toString(), isSystemCanceled)
             }
 
             override fun onAuthenticationFailed() {
