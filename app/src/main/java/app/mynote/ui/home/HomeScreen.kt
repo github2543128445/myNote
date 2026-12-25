@@ -12,9 +12,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -556,7 +558,9 @@ fun HomeScreen(
                             key = { rowIdx -> "folder_row_${rows[rowIdx].first().folder.id}" },
                         ) { rowIdx ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
                                 horizontalArrangement = Arrangement.spacedBy(MyNoteDimens.CardSpacing),
                             ) {
                                 for (item in rows[rowIdx]) {
@@ -572,6 +576,7 @@ fun HomeScreen(
                                         allowDrag = !isTrashMode && !selecting && searchQuery == null,
                                         modifier = Modifier
                                             .weight(1f)
+                                            .fillMaxHeight()
                                             .onGloballyPositioned { coords ->
                                                 folderDropBounds[item.folder.id] = coords.boundsInRoot()
                                             },
@@ -1123,10 +1128,12 @@ private fun FolderCard(
                     )
                 }
             }
-            .padding(horizontal = 14.dp, vertical = 15.dp),
+            .padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FolderGlyph(size = 38.dp)
@@ -1140,12 +1147,24 @@ private fun FolderCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(3.dp))
+                Spacer(modifier = Modifier.height(2.dp))
+                if (item.childFolderCount > 0) {
+                    Text(
+                        text = "${item.childFolderCount} 个子文件夹",
+                        fontSize = 12.sp,
+                        lineHeight = 15.sp,
+                        color = colors.gray,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = "${item.totalNoteCount} 条笔记",
                     fontSize = 12.sp,
+                    lineHeight = 15.sp,
                     color = colors.gray,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

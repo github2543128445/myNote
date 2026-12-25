@@ -202,7 +202,13 @@ class NoteRepository(
 
         val directFolders = allFolders
             .filter { it.parentId == folderId }
-            .map { FolderItemUi(it, recursiveCount(it.id, mutableSetOf())) }
+            .map {
+                FolderItemUi(
+                    folder = it,
+                    totalNoteCount = recursiveCount(it.id, mutableSetOf()),
+                    childFolderCount = childFoldersMap[it.id].orEmpty().size,
+                )
+            }
 
         val comparator = compareByDescending<NoteEntity> { it.pinned }.let { base ->
             if (sortField == SortField.MODIFIED) {
@@ -289,7 +295,10 @@ class NoteRepository(
             return total
         }
         val foldersWithCounts = matchedFolders.map {
-            it.copy(totalNoteCount = countTree(it.folder.id, mutableSetOf()))
+            it.copy(
+                totalNoteCount = countTree(it.folder.id, mutableSetOf()),
+                childFolderCount = childrenMap[it.folder.id].orEmpty().size,
+            )
         }
 
         SearchSnapshot(folders = foldersWithCounts, notes = matchedNotes)
@@ -317,6 +326,7 @@ class NoteRepository(
             FolderItemUi(
                 folder = folder,
                 totalNoteCount = countNotesInDeletedSubtree(folder.id, allFolders, allNotes),
+                childFolderCount = allFolders.count { it.parentId == folder.id && it.deletedAt != null },
                 pathText = buildPathText(folder.parentId, folderMap),
             )
         }

@@ -74,11 +74,12 @@ enum class SortField {
 }
 
 /**
- * 文件夹卡片展示模型，包含整棵子树的有效笔记计数。
+ * 文件夹卡片展示模型，包含整棵子树的有效笔记计数与直属子文件夹计数。
  */
 data class FolderItemUi(
     val folder: FolderEntity,
     val totalNoteCount: Int,
+    val childFolderCount: Int = 0,
     val pathText: String = "",
 )
 
