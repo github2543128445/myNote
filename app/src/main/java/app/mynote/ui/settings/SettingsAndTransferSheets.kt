@@ -19,9 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,10 +32,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +73,21 @@ fun FolderNameDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = MyNoteThemeTokens.colors
-    var text by remember { mutableStateOf(initialName) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var textValue by remember(initialName) {
+        mutableStateOf(
+            TextFieldValue(
+                text = initialName,
+                selection = TextRange(0, initialName.length),
+            ),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
 
     MyNoteCenterDialog(title = title, onDismiss = onDismiss) {
         Box(
@@ -75,16 +98,20 @@ fun FolderNameDialog(
                 .border(1.5.dp, colors.orange.copy(alpha = 0.7f), RoundedCornerShape(13.dp))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
-            if (text.isEmpty()) {
+            if (textValue.text.isEmpty()) {
                 Text("输入文件夹名称（最多 60 字）", color = colors.gray, fontSize = 15.sp)
             }
             BasicTextField(
-                value = text,
-                onValueChange = { if (it.length <= 60) text = it },
+                value = textValue,
+                onValueChange = { if (it.text.length <= 60) textValue = it },
                 singleLine = true,
                 textStyle = TextStyle(color = colors.ink, fontSize = 16.sp),
                 cursorBrush = SolidColor(colors.orange),
-                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onConfirm(textValue.text) }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
             )
         }
         if (!errorMessage.isNullOrBlank()) {
@@ -102,7 +129,7 @@ fun FolderNameDialog(
             )
             MyNotePillButton(
                 text = "确定",
-                onClick = { onConfirm(text) },
+                onClick = { onConfirm(textValue.text) },
                 modifier = Modifier.weight(1f),
             )
         }

@@ -32,6 +32,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -58,8 +63,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -119,6 +128,8 @@ fun HomeScreen(
     onEnterSelectionWithNote: (String) -> Unit,
     onDragDropMove: (sourceIsFolder: Boolean, sourceId: String, targetFolderId: String) -> Unit,
     onMoveSelected: () -> Unit,
+    onRenameSelectedFolder: () -> Unit,
+    onRenameCurrentFolder: (folderId: String, rawName: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
     onExportSelected: () -> Unit,
     onDeleteSelected: () -> Unit,
     onOpenImport: () -> Unit,
@@ -135,10 +146,17 @@ fun HomeScreen(
 ) {
     val colors = MyNoteThemeTokens.colors
     val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var showMoreMenu by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var activeTrashFolder by remember { mutableStateOf<FolderItemUi?>(null) }
     var activeTrashNote by remember { mutableStateOf<NoteItemUi?>(null) }
+
+    // 顶部文件夹标题就地编辑状态
+    var editingCurrentTitle by remember { mutableStateOf(false) }
+    var editingTitleValue by remember { mutableStateOf(TextFieldValue("")) }
+    var editingTitleError by remember { mutableStateOf<String?>(null) }
+    val titleFocusRequester = remember { FocusRequester() }
 
     // 拖放状态：记录当前屏幕中各个文件夹卡片的全局矩形区域
     val folderDropBounds = remember { mutableStateMapOf<String, Rect>() }
@@ -147,12 +165,53 @@ fun HomeScreen(
     var hoveredDropFolderId by remember { mutableStateOf<String?>(null) }
 
     val selectedCount = selectedFolderIds.size + selectedNoteIds.size
+    val canRenameSelectedFolder = selectedFolderIds.size == 1 && selectedNoteIds.isEmpty()
     val totalVisibleCount = folders.size + notes.size
     val allSelected = totalVisibleCount > 0 && selectedCount == totalVisibleCount
+    val currentFolderCrumb = if (!isTrashMode && breadcrumbs.size > 1) breadcrumbs.last() else null
+    val canRenameCurrentFolder = !isTrashMode && searchQuery == null && !selecting && currentFolderCrumb?.folderId != null
     val currentTitle = when {
         isTrashMode -> "最近删除"
         breadcrumbs.size <= 1 -> "全部笔记"
         else -> breadcrumbs.last().label
+    }
+
+    fun cancelTitleEditing() {
+        editingCurrentTitle = false
+        editingTitleError = null
+        keyboardController?.hide()
+    }
+
+    fun submitTitleEditing() {
+        val folderId = currentFolderCrumb?.folderId ?: return
+        onRenameCurrentFolder(
+            folderId,
+            editingTitleValue.text,
+            {
+                editingCurrentTitle = false
+                editingTitleError = null
+                keyboardController?.hide()
+            },
+            { msg -> editingTitleError = msg },
+        )
+    }
+
+    LaunchedEffect(currentFolderCrumb?.folderId, isTrashMode, searchQuery, selecting) {
+        if (editingCurrentTitle) {
+            editingCurrentTitle = false
+            editingTitleError = null
+        }
+    }
+
+    LaunchedEffect(editingCurrentTitle) {
+        if (editingCurrentTitle) {
+            titleFocusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    BackHandler(enabled = editingCurrentTitle) {
+        cancelTitleEditing()
     }
 
     Box(
@@ -262,44 +321,136 @@ fun HomeScreen(
                     }
                 }
                 else -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isTrashMode || breadcrumbs.size > 1) {
-                            RoundIconButton(
-                                icon = MyNoteIcons.ArrowLeft,
-                                contentDescription = "返回上一级",
-                                onClick = onBackClick,
-                                elevated = false,
-                                size = 40.dp,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (isTrashMode || breadcrumbs.size > 1) {
+                                RoundIconButton(
+                                    icon = MyNoteIcons.ArrowLeft,
+                                    contentDescription = "返回上一级",
+                                    onClick = {
+                                        if (editingCurrentTitle) cancelTitleEditing() else onBackClick()
+                                    },
+                                    elevated = false,
+                                    size = 40.dp,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            if (editingCurrentTitle && canRenameCurrentFolder) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.paper)
+                                        .border(1.5.dp, colors.orange.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    if (editingTitleValue.text.isEmpty()) {
+                                        Text(
+                                            text = "输入文件夹名称（最多 60 字）",
+                                            color = colors.gray,
+                                            fontSize = 16.sp,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = editingTitleValue,
+                                        onValueChange = { next ->
+                                            if (next.text.length <= 60) {
+                                                editingTitleValue = next
+                                                editingTitleError = null
+                                            }
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = colors.ink,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        cursorBrush = SolidColor(colors.orange),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { submitTitleEditing() }),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(titleFocusRequester),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                RoundIconButton(
+                                    icon = MyNoteIcons.Close,
+                                    contentDescription = "取消重命名",
+                                    onClick = { cancelTitleEditing() },
+                                    elevated = false,
+                                    size = 38.dp,
+                                    tint = colors.gray,
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                RoundIconButton(
+                                    icon = MyNoteIcons.Check,
+                                    contentDescription = "确认重命名",
+                                    onClick = { submitTitleEditing() },
+                                    elevated = false,
+                                    size = 38.dp,
+                                    tint = colors.gold,
+                                )
+                            } else {
+                                Text(
+                                    text = currentTitle,
+                                    fontSize = MyNoteDimens.HomeTitleSize,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.ink,
+                                    letterSpacing = (-0.7).sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .then(
+                                            if (canRenameCurrentFolder) {
+                                                Modifier.combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        editingTitleError = null
+                                                        editingTitleValue = TextFieldValue(
+                                                            text = currentTitle,
+                                                            selection = TextRange(0, currentTitle.length),
+                                                        )
+                                                        editingCurrentTitle = true
+                                                    },
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                )
+                                if (!isTrashMode) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    RoundIconButton(
+                                        icon = MyNoteIcons.Search,
+                                        contentDescription = "搜索",
+                                        onClick = onSearchToggle,
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    RoundIconButton(
+                                        icon = MyNoteIcons.MoreVertical,
+                                        contentDescription = "更多",
+                                        onClick = { showMoreMenu = true },
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = currentTitle,
-                            fontSize = MyNoteDimens.HomeTitleSize,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.ink,
-                            letterSpacing = (-0.7).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!isTrashMode) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            RoundIconButton(
-                                icon = MyNoteIcons.Search,
-                                contentDescription = "搜索",
-                                onClick = onSearchToggle,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            RoundIconButton(
-                                icon = MyNoteIcons.MoreVertical,
-                                contentDescription = "更多",
-                                onClick = { showMoreMenu = true },
+                        if (editingCurrentTitle && !editingTitleError.isNullOrBlank()) {
+                            Text(
+                                text = editingTitleError!!,
+                                color = colors.danger,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .padding(horizontal = 24.dp)
+                                    .padding(bottom = 8.dp),
                             )
                         }
                     }
@@ -688,6 +839,9 @@ fun HomeScreen(
                         .padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
+                    if (canRenameSelectedFolder) {
+                        BottomActionChip(MyNoteIcons.PenLine, "重命名", enabled = true, onClick = onRenameSelectedFolder)
+                    }
                     BottomActionChip(MyNoteIcons.FolderInput, "移动", enabled = selectedCount > 0, onClick = onMoveSelected)
                     BottomActionChip(MyNoteIcons.Export, "导出", enabled = selectedCount > 0, onClick = onExportSelected)
                     BottomActionChip(MyNoteIcons.Trash, "删除", enabled = selectedCount > 0, tint = colors.danger, onClick = onDeleteSelected)
@@ -906,7 +1060,7 @@ private fun BottomActionChip(
         modifier = Modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(

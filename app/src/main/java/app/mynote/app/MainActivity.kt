@@ -535,6 +535,8 @@ private fun MyNoteRootApp(
     // 弹层与采集/预览状态
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var folderDialogError by remember { mutableStateOf<String?>(null) }
+    var renamingFolder by remember { mutableStateOf<FolderEntity?>(null) }
+    var renameFolderDialogError by remember { mutableStateOf<String?>(null) }
     var showTrashConfirm by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var moveTargetFolderId by remember { mutableStateOf<String?>(null) }
@@ -857,6 +859,10 @@ private fun MyNoteRootApp(
             showMoveSheet -> showMoveSheet = false
             showTrashConfirm -> showTrashConfirm = false
             showCreateFolderDialog -> showCreateFolderDialog = false
+            renamingFolder != null -> {
+                renamingFolder = null
+                renameFolderDialogError = null
+            }
             editingNoteId != null -> leaveEditor()
             selecting -> {
                 selecting = false
@@ -884,7 +890,7 @@ private fun MyNoteRootApp(
         enabled = isLocked || previewAttachment != null || captureOverlayKind != null ||
             showPrivacySheet || showSettingsSheet || importPlan != null ||
             showImportPasswordDialog || exportResult != null || exportScopeData != null ||
-            showMoveSheet || showTrashConfirm || showCreateFolderDialog ||
+            showMoveSheet || showTrashConfirm || showCreateFolderDialog || renamingFolder != null ||
             editingNoteId != null || selecting || isTrashMode || searchQuery != null ||
             currentFolderId != null,
     ) { handleBackPress() }
@@ -1131,6 +1137,23 @@ private fun MyNoteRootApp(
                     moveTargetFolderId = null
                     showMoveSheet = true
                 },
+                onRenameSelectedFolder = {
+                    val fid = selectedFolderIds.singleOrNull() ?: return@HomeScreen
+                    val target = folders.firstOrNull { it.folder.id == fid }?.folder ?: return@HomeScreen
+                    renameFolderDialogError = null
+                    renamingFolder = target
+                },
+                onRenameCurrentFolder = { folderId, rawName, onSuccess, onError ->
+                    scope.launch {
+                        try {
+                            repository.renameFolder(folderId, rawName)
+                            onSuccess()
+                            showToast("已重命名为「${rawName.trim()}」")
+                        } catch (e: RepositoryConstraintException) {
+                            onError(e.message ?: "重命名失败")
+                        }
+                    }
+                },
                 onExportSelected = {
                     prepareExport("导出所选", selectedFolderIds, selectedNoteIds, exportAll = false)
                 },
@@ -1195,6 +1218,34 @@ private fun MyNoteRootApp(
                     }
                 },
                 onDismiss = { showCreateFolderDialog = false },
+            )
+        }
+
+        // 弹层：重命名文件夹
+        renamingFolder?.let { target ->
+            FolderNameDialog(
+                title = "重命名文件夹",
+                initialName = target.name,
+                errorMessage = renameFolderDialogError,
+                onConfirm = { rawName ->
+                    scope.launch {
+                        try {
+                            repository.renameFolder(target.id, rawName)
+                            renamingFolder = null
+                            renameFolderDialogError = null
+                            selecting = false
+                            selectedFolderIds = emptySet()
+                            selectedNoteIds = emptySet()
+                            showToast("已重命名为「${rawName.trim()}」")
+                        } catch (e: RepositoryConstraintException) {
+                            renameFolderDialogError = e.message
+                        }
+                    }
+                },
+                onDismiss = {
+                    renamingFolder = null
+                    renameFolderDialogError = null
+                },
             )
         }
 
